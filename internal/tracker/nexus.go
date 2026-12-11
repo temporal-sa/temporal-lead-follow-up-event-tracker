@@ -131,10 +131,13 @@ func (s Service) submitParticipant(ctx context.Context, input SubmitParticipantI
 	if event.Status == "archived" {
 		return SubmitParticipantResult{}, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeBadRequest, "this event is no longer accepting submissions")
 	}
-	handle, err := s.Client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
-		WorkflowID: EventID(event.ID), UpdateID: submission.RequestID + "-" + submission.Digest(),
+	handle, err := UpdateEvent(ctx, s.Client, s.queue(), event.ID, client.UpdateWorkflowOptions{
+		UpdateID:   submission.RequestID + "-" + submission.Digest(),
 		UpdateName: "submit", Args: []any{submission}, WaitForStage: client.WorkflowUpdateStageCompleted,
 	})
+	if Archived(err) {
+		return SubmitParticipantResult{}, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeBadRequest, "this event is no longer accepting submissions")
+	}
 	if err != nil {
 		return SubmitParticipantResult{}, nexusError(err)
 	}

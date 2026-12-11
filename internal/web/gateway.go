@@ -14,7 +14,8 @@ import (
 
 // Gateway keeps HTTP concerns outside the durable event workflows. Reads come
 // from the store; every change is an Update to the event's workflow, which
-// stores it.
+// stores it. A change to an event whose workflow isn't running starts one that
+// loads the event from the store.
 type Gateway interface {
 	Create(context.Context, tracker.Event) error
 	List(context.Context, string) ([]tracker.Event, string, error)
@@ -86,8 +87,8 @@ func (g *gateway) Event(ctx context.Context, slug string) (tracker.Event, error)
 
 func (g *gateway) Submit(ctx context.Context, id string, submission tracker.Submission) error {
 	defer timed(ctx, "temporal")()
-	handle, err := g.client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
-		WorkflowID: tracker.EventID(id), UpdateID: submission.RequestID + "-" + submission.Digest(),
+	handle, err := tracker.UpdateEvent(ctx, g.client, g.taskQueue, id, client.UpdateWorkflowOptions{
+		UpdateID:   submission.RequestID + "-" + submission.Digest(),
 		UpdateName: "submit", Args: []any{submission}, WaitForStage: client.WorkflowUpdateStageCompleted,
 	})
 	if err != nil {
@@ -125,9 +126,8 @@ func (g *gateway) Delete(ctx context.Context, slug string) error {
 func (g *gateway) End(ctx context.Context, id string) (tracker.Event, error) {
 	defer timed(ctx, "temporal")()
 	var event tracker.Event
-	handle, err := g.client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
-		WorkflowID: tracker.EventID(id), UpdateID: "end-event", UpdateName: "end",
-		WaitForStage: client.WorkflowUpdateStageCompleted,
+	handle, err := tracker.UpdateEvent(ctx, g.client, g.taskQueue, id, client.UpdateWorkflowOptions{
+		UpdateID: "end-event", UpdateName: "end", WaitForStage: client.WorkflowUpdateStageCompleted,
 	})
 	if err != nil {
 		return event, err
@@ -169,8 +169,8 @@ func (g *gateway) edit(ctx context.Context, id, update string, value any) (track
 	if _, err := rand.Read(token[:]); err != nil {
 		return event, err
 	}
-	handle, err := g.client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
-		WorkflowID: tracker.EventID(id), UpdateID: update + "-" + hex.EncodeToString(token[:]), UpdateName: update,
+	handle, err := tracker.UpdateEvent(ctx, g.client, g.taskQueue, id, client.UpdateWorkflowOptions{
+		UpdateID: update + "-" + hex.EncodeToString(token[:]), UpdateName: update,
 		Args: []any{value}, WaitForStage: client.WorkflowUpdateStageCompleted,
 	})
 	if err != nil {

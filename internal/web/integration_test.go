@@ -51,10 +51,9 @@ func TestIntegration(t *testing.T) {
 	}
 	defer c.Close()
 	queue := "event-leads-integration-" + run
-	activities := &tracker.Activities{Client: c, Store: events, TaskQueue: queue}
+	activities := &tracker.Activities{Store: events}
 	w := worker.New(c, queue, worker.Options{})
 	w.RegisterWorkflow(tracker.EventWorkflow)
-	w.RegisterWorkflow(tracker.ReconcileWorkflow)
 	w.RegisterActivity(activities)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
@@ -123,33 +122,18 @@ func TestIntegration(t *testing.T) {
 	}
 
 	// Lose the workflows, as a namespace reset would. Reads still work, and the
-	// reconciler brings the events back from the store.
+	// next change to each event starts a workflow that loads it from the store.
 	for _, id := range []string{first.ID, second.ID} {
 		if err := c.TerminateWorkflow(ctx, tracker.EventID(id), "", "simulated reset"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	checkParticipants()
-	reconciler, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID: tracker.ReconcilerWorkflowID + "-" + run, TaskQueue: queue,
-		WorkflowIDConflictPolicy: enums.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-	}, tracker.ReconcileWorkflow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c.TerminateWorkflow(ctx, reconciler.GetID(), "", "test finished") }()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		described, err := c.DescribeWorkflowExecution(ctx, tracker.EventID(first.ID), "")
-		if err == nil && described.WorkflowExecutionInfo.Status == enums.WORKFLOW_EXECUTION_STATUS_RUNNING {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the reconciler didn't restart the event: %v", err)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
 	submit(first.ID, "d@example.com", "request-0000000005", "PM")
+	described, err := c.DescribeWorkflowExecution(ctx, tracker.EventID(first.ID), "")
+	if err != nil || described.WorkflowExecutionInfo.Status != enums.WORKFLOW_EXECUTION_STATUS_RUNNING {
+		t.Fatalf("the submission didn't restart the event's workflow: %v, %v", described, err)
+	}
 	// An acknowledged request stays acknowledged across the reset.
 	submit(first.ID, "a@example.com", "request-0000000003", "Manager")
 	decode(call("GET", "/api/admin/events/"+first.ID, "", http.StatusOK), &shown)

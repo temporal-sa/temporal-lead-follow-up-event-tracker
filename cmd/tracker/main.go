@@ -18,7 +18,6 @@ import (
 	"github.com/temporal-sa/temporal-lead-follow-up-event-tracker/internal/store"
 	"github.com/temporal-sa/temporal-lead-follow-up-event-tracker/internal/tracker"
 	"github.com/temporal-sa/temporal-lead-follow-up-event-tracker/internal/web"
-	enums "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
@@ -80,22 +79,12 @@ func run() error {
 		}
 		w := worker.New(c, taskQueue, options)
 		w.RegisterWorkflow(tracker.EventWorkflow)
-		w.RegisterWorkflow(tracker.ReconcileWorkflow)
-		w.RegisterActivity(&tracker.Activities{Client: c, Store: events, TaskQueue: taskQueue})
+		w.RegisterActivity(&tracker.Activities{Store: events})
 		tracker.Service{Client: c, TaskQueue: taskQueue, Store: events}.Register(w)
 		if err := w.Start(); err != nil {
 			return err
 		}
 		defer w.Stop()
-		// The reconciler restarts open events from the store, such as after a
-		// namespace reset. Every worker ensures it runs; only one ever does.
-		if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-			ID: tracker.ReconcilerWorkflowID, TaskQueue: taskQueue,
-			WorkflowIDConflictPolicy: enums.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-			WorkflowIDReusePolicy:    enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
-		}, tracker.ReconcileWorkflow); err != nil {
-			return fmt.Errorf("start the reconciler: %w", err)
-		}
 		slog.Info("worker started", "taskQueue", taskQueue, "deployment", deployment, "build", build, "writesPaused", writesPaused)
 	}
 	if mode == "worker" {

@@ -23,7 +23,7 @@ func TestNexusSubmitRejectsInternalOnlyEvents(t *testing.T) {
 	if !errors.As(err, &handlerError) || handlerError.Type != nexus.HandlerErrorTypeBadRequest {
 		t.Fatalf("err = %v", err)
 	}
-	c.AssertNotCalled(t, "UpdateWorkflow", mock.Anything, mock.Anything)
+	c.AssertNotCalled(t, "UpdateWithStartWorkflow", mock.Anything, mock.Anything)
 }
 
 func TestNexusReadsComeFromTheStore(t *testing.T) {
