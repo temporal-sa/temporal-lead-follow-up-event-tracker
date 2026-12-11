@@ -2,9 +2,14 @@ package tracker
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
+	"github.com/stretchr/testify/mock"
+	enums "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/mocks"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -40,4 +45,23 @@ func TestCreateEventWithARequestIDReturnsTheEventAnEarlierAttemptMade(t *testing
 	if err != nil || event.ID != "kubecon-2026-2" {
 		t.Fatalf("event = %q, err %v", event.ID, err)
 	}
+}
+
+// An Update to an event without a running workflow starts one that loads the
+// event, unless the event's last run completed.
+func TestUpdateEventStartsAMissingWorkflowFromTheStore(t *testing.T) {
+	c := &mocks.Client{}
+	c.On("NewWithStartWorkflowOperation", mock.MatchedBy(func(options client.StartWorkflowOptions) bool {
+		return options.ID == "event/test" && options.TaskQueue == "events" &&
+			options.WorkflowIDConflictPolicy == enums.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING &&
+			options.WorkflowIDReusePolicy == enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY
+	}), EventType, EventInput{ID: "test", Hydrate: true}).Return(nil).Once()
+	c.On("UpdateWithStartWorkflow", mock.Anything, mock.MatchedBy(func(options client.UpdateWithStartWorkflowOptions) bool {
+		return options.UpdateOptions.UpdateName == "submit" && options.UpdateOptions.UpdateID == "request-1"
+	})).Return(nil, fmt.Errorf("failed workflow start: %w", serviceerror.NewWorkflowExecutionAlreadyStarted("completed", "", ""))).Once()
+	_, err := UpdateEvent(context.Background(), c, "events", "test", client.UpdateWorkflowOptions{UpdateName: "submit", UpdateID: "request-1"})
+	if !Archived(err) {
+		t.Fatalf("err = %v", err)
+	}
+	c.AssertExpectations(t)
 }

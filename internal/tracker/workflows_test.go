@@ -7,11 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/mock"
-	enums "go.temporal.io/api/enums/v1"
-	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
-	"go.temporal.io/sdk/mocks"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
@@ -381,55 +377,5 @@ func TestPausedEventRejectsEveryChangeButKeepsAnswering(t *testing.T) {
 	}
 	if h.store.stored("test").Event.Revision != 0 {
 		t.Fatal("a paused change was stored")
-	}
-}
-
-func TestStartOpenEventsStartsEachOpenEvent(t *testing.T) {
-	store := newMemStore()
-	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	store.now = func() time.Time { return now }
-	open, deleted, completed := testEvent(), testEvent(), testEvent()
-	deleted.ID, deleted.DeletedAt = "deleted", &now
-	completed.ID, completed.CompletesAt = "completed", now.Add(-time.Hour)
-	for _, event := range []Event{open, deleted, completed} {
-		store.events[event.ID] = EventState{Event: event}
-	}
-	c := &mocks.Client{}
-	c.On("ExecuteWorkflow", mock.Anything, mock.MatchedBy(func(options client.StartWorkflowOptions) bool {
-		return options.ID == "event/test" && options.TaskQueue == "events" &&
-			options.WorkflowIDConflictPolicy == enums.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING &&
-			options.WorkflowIDReusePolicy == enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY
-	}), EventType, EventInput{ID: "test", Hydrate: true}).Return(&mocks.WorkflowRun{}, nil).Once()
-	suite := testsuite.WorkflowTestSuite{}
-	env := suite.NewTestActivityEnvironment()
-	env.RegisterActivity(&Activities{Client: c, Store: store, TaskQueue: "events"})
-	value, err := env.ExecuteActivity("StartOpenEvents")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var checked int
-	if err := value.Get(&checked); err != nil || checked != 1 {
-		t.Fatalf("checked = %d, %v", checked, err)
-	}
-	c.AssertExpectations(t)
-}
-
-func TestReconcilerKeepsGoingAndContinues(t *testing.T) {
-	suite := testsuite.WorkflowTestSuite{}
-	env := suite.NewTestWorkflowEnvironment()
-	env.RegisterActivity(&Activities{})
-	passes := 0
-	env.OnActivity("StartOpenEvents", mock.Anything).Return(func(context.Context) (int, error) {
-		passes++
-		if passes == 2 {
-			// A failed pass is logged; the next one tries again.
-			return 0, temporal.NewNonRetryableApplicationError("store unavailable", "Unavailable", nil)
-		}
-		return 1, nil
-	})
-	env.ExecuteWorkflow(ReconcileWorkflow)
-	var continuation *workflow.ContinueAsNewError
-	if !errors.As(env.GetWorkflowError(), &continuation) || passes != reconcilePasses {
-		t.Fatalf("passes = %d, err = %v", passes, env.GetWorkflowError())
 	}
 }

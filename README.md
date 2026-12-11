@@ -215,12 +215,12 @@ Changing the end date wakes the completion wait, which starts a new timer.
 the event again, so nothing is carried across. At completion it saves once more
 to take the event off the store's list of open events.
 
-`ReconcileWorkflow` keeps a workflow running for every open event, that is, every
-event that isn't deleted and hasn't completed. Each worker starts it when it
-boots, and it checks every five minutes. After a namespace reset, its first pass
-restarts every open event from the store; until then, reads work and changes
-answer "Event is starting. Please retry shortly." It never starts a second run
-beside a running one, and never restarts an event that completed.
+Every change is an Update-with-Start (`tracker.UpdateEvent`). When the event's
+workflow isn't running, such as after a namespace reset, Temporal starts one that
+loads the event from the store before it handles the Update, so the first change
+to an event brings it back. Reads come from the store and never need a workflow.
+It never starts a second run beside a running one, and never restarts an event
+that completed: a change to an archived event is refused.
 
 Making an existing event internal-only is the `internalOnly` Update. It carries the
 form along with the flag, so the event never requires sign-in without the Name and

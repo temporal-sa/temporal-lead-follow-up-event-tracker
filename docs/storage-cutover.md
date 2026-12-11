@@ -10,7 +10,7 @@ namespace reset and the end of retention.
 | 0. Infrastructure | `deploy/create-store.sh` creates the table and the worker and web IAM roles | Done |
 | A. Copy | The backfill, `WRITES_PAUSED`, and the worker's IAM role | Done; the backfill copied and verified both events |
 | Freeze | `WRITES_PAUSED=true`, then the old workflows are terminated and copied one last time | To do |
-| B. Switch | Workflows write to the table; reads come from it; a reconciler restarts open events | To do |
+| B. Switch | Workflows write to the table; reads come from it; the first change to an event restarts its workflow | To do |
 
 Two things about the platform shape the order below:
 
@@ -71,12 +71,13 @@ Two things about the platform shape the order below:
    new web settings and has nothing to run on the new queue.
 2. Merge PR B. The platform rebuilds and rolls it out, still paused. Check:
    - The worker logs `worker started` with `taskQueue=event-leads-store`.
-   - `event-reconciler` and a running `event/<id>` for every open event are in the
-     Temporal UI within a minute.
+   - No `event/<id>` is running on the new queue yet. Changes are paused, and the
+     first change to each event after step 3 starts its workflow from the table.
    - The directory, each event's participants, and its CSV match the table.
 3. Set `WRITES_PAUSED` to `"false"` on both components in the platform manifest and
    merge. After the rollout, submit a test response and delete it with its event, or
-   use a test event.
+   use a test event. The submission starts a new `event/<id>` run whose first
+   Activity is `ClaimEvent`.
 
 If step 3.2 goes wrong, revert PR B on `main`. The platform rolls PR A back out on the
 new queue. PR A's pages read through workflow Queries, and the terminated workflows
@@ -94,8 +95,8 @@ different task queues. The steps:
 2. Restart PR A with `WRITES_PAUSED=true`. Check that a submission gets 503.
 3. Terminate with the query above (scoped to the rehearsal's task queue). Run the
    backfill and `--verify-only`.
-4. Start PR B, still paused, on the new queue. The reconciler starts the open events,
-   but not the deleted one. Reads, links, and counts all come from the table.
+4. Start PR B, still paused, on the new queue. No event workflows start yet. Reads,
+   links, and counts all come from the table.
 5. Restart PR B unpaused and check:
    - The CSV is identical to the one exported before the freeze.
    - A new submission through the renamed link works.

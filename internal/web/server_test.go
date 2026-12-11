@@ -390,7 +390,7 @@ func TestTemporalErrorMapping(t *testing.T) {
 	tests := []struct {
 		err    error
 		status int
-	}{{temporal.NewApplicationError("closed", "Closed"), 410}, {temporal.NewApplicationError("invalid", "Invalid"), 400}, {temporal.NewApplicationError("refreshing", "Refreshing"), 503}, {temporal.NewApplicationError("paused", "Paused"), 503}, {tracker.ErrNotStored, 404}, {serviceerror.NewNotFound("workflow not running"), 503}, {context.DeadlineExceeded, 503}}
+	}{{temporal.NewApplicationError("closed", "Closed"), 410}, {temporal.NewApplicationError("invalid", "Invalid"), 400}, {temporal.NewApplicationError("refreshing", "Refreshing"), 503}, {temporal.NewApplicationError("paused", "Paused"), 503}, {tracker.ErrNotStored, 404}, {fmt.Errorf("failed workflow start: %w", serviceerror.NewWorkflowExecutionAlreadyStarted("completed", "", "")), 410}, {context.DeadlineExceeded, 503}}
 	for _, tt := range tests {
 		w := httptest.NewRecorder()
 		handleError(w, tt.err)

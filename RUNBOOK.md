@@ -8,7 +8,7 @@ A Temporal employee creates an event, puts its QR code on a booth screen, and at
 
 The demo makes three problems visible:
 
-- **A database that many requests write to needs locking, retries, and a way to stop two writers clobbering each other.** Here one Workflow per event is the only writer, so changes happen one at a time, and the table outlives Temporal itself: if the Namespace is lost, the Worker restarts every open event from the table. Beats 1, 2 and 7 show it.
+- **A database that many requests write to needs locking, retries, and a way to stop two writers clobbering each other.** Here one Workflow per event is the only writer, so changes happen one at a time, and the table outlives Temporal itself: if the Namespace is lost, the next change to an event starts a new Workflow for it from the table. Beats 1, 2 and 7 show it.
 - **Phones at a booth retry, resubmit, and submit twice.** Each submission is an Update that the event handles one at a time, deduplicated by email and by request ID, so a retry never creates a second row or overwrites newer details. Beat 3 shows it.
 - **An event runs on a schedule.** Submissions close at midnight UTC after the last day, responses stay exportable, and the Workflows finish seven days later, on a durable timer rather than a cron job. Beats 5 and 6 show it.
 
@@ -94,8 +94,8 @@ Optionally, change the event too:
 
 1. Press `Ctrl+C` in the `make preview` terminal. Delete `.local/preview/temporal.db`, the dev server's data, and keep `.local/preview/dynamodb`. Run `make preview` again.
 2. Open http://localhost:8080/admin. The events, their responses, and their links are all there.
-3. In the Temporal UI, `event-reconciler` is running, and every open event has a new `event/<id>` run that started with a `ClaimEvent` Activity. Submit the form again: it works.
-4. Say: "I just threw away the whole Temporal server, as if the Namespace were deleted. The table kept every event, and when the Worker started, it restarted a Workflow for each open one from the table."
+3. In the Temporal UI there are no `event/<id>` runs yet. Submit the form again: it works, and a new `event/<id>` run appears that started with a `ClaimEvent` Activity.
+4. Say: "I just threw away the whole Temporal server, as if the Namespace were deleted. The table kept every event, and the first change to this one started a new Workflow for it from the table."
 
 On tmprl-demo.cloud you can't reset the Namespace yourself; skip this beat or describe it.
 
@@ -238,27 +238,26 @@ for ready && !abandoned {
 
 **Docs:** [Continue-As-New](https://docs.temporal.io/workflow-execution/continue-as-new), [Go: Continue-As-New](https://docs.temporal.io/develop/go/workflows/continue-as-new)
 
-### Bring every open event back after losing the Namespace
+### Bring an event back after losing the Namespace
 
 **When to use it:** after beat 7, or when someone asks what happens if Temporal loses its data.
 
-**Where it is:** [`internal/tracker/activities.go` lines 77–103](https://github.com/temporal-sa/temporal-lead-follow-up-event-tracker/blob/c350cd24a09ba1bab7dd38db03b3740ab4946fda/internal/tracker/activities.go#L77-L103) (`code -g internal/tracker/activities.go:77`) and [`internal/tracker/reconcile.go` lines 20–35](https://github.com/temporal-sa/temporal-lead-follow-up-event-tracker/blob/c350cd24a09ba1bab7dd38db03b3740ab4946fda/internal/tracker/reconcile.go#L20-L35)
+**Where it is:** [`internal/tracker/create.go`](internal/tracker/create.go) (`code -g internal/tracker/create.go:102`)
 
 ```go
-if _, err := a.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-	ID: EventID(event.ID), TaskQueue: a.TaskQueue,
-	// A running run is the one we want. A run that was terminated (the
-	// storage cut-over) or failed is replaced; one that completed is not.
+start := c.NewWithStartWorkflowOperation(client.StartWorkflowOptions{
+	ID: EventID(id), TaskQueue: taskQueue,
 	WorkflowIDConflictPolicy: enums.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 	WorkflowIDReusePolicy:    enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
-}, EventType, EventInput{ID: event.ID, Hydrate: true}); err != nil {
+}, EventType, EventInput{ID: id, Hydrate: true})
+return c.UpdateWithStartWorkflow(ctx, client.UpdateWithStartWorkflowOptions{StartWorkflowOperation: start, UpdateOptions: update})
 ```
 
 **What you need to understand:**
 
-- `ReconcileWorkflow` runs every five minutes. It reads the table's index of open events (not deleted, not completed) and starts a Workflow for each one that doesn't have a running one. Each Worker makes sure it's running when it starts ([`cmd/tracker/main.go` lines 93–99](https://github.com/temporal-sa/temporal-lead-follow-up-event-tracker/blob/c350cd24a09ba1bab7dd38db03b3740ab4946fda/cmd/tracker/main.go#L93-L99)).
-- After a Namespace reset, nothing is running and nothing is in Temporal, so the first pass restarts every open event. While it does, reads keep working, and a change sent to a missing Workflow gets "Event is starting. Please retry shortly."
-- The ID policies make a pass harmless to repeat: it never starts a second run beside a running one, and never revives an event that completed on its own.
+- Every change, from the pages or over Nexus, is an Update-with-Start. If the event's Workflow is running, the Update goes to it. If not, Temporal starts one, and that run loads the event from the table with `ClaimEvent` before it handles the Update.
+- After a Namespace reset nothing is running, so the first change to each event brings it back. Reads never needed a Workflow, so pages and exports work the whole time. An event nobody changes stays without a Workflow, and that's fine: its status comes from its dates.
+- The ID policies decide which runs come back. A running run is used as is. A run that was terminated or failed (the storage cut-over terminated them) is replaced. A run that completed is not, because the event is archived: the change gets "This event has been archived, so it can no longer change."
 
 ### Export a consistent snapshot
 
@@ -311,7 +310,7 @@ When someone asks what they'd change for their own system, these are the parts t
 | A phone can't open the QR code locally | The QR code points at `http://localhost:8080` | Use **Open attendee form ↗** or **Copy form link** in a browser on the same machine |
 | "end date has already passed in UTC" when creating | The last day is before today in UTC | Pick today's UTC date or later |
 | "Temporal is temporarily unavailable. Please retry." on the form or control panel | The Worker isn't running, so the event Workflow can't handle Updates | Start the Worker (it's part of `make preview` and `make dev`); the attendee can submit again with the same details |
-| "Event is starting. Please retry shortly." | The event is in the table but its Workflow isn't running, for example just after a Namespace reset | Wait for the reconciler's next pass (at most five minutes after the Worker starts), then retry |
+| "This event has been archived, so it can no longer change." | The event completed seven days after it closed, and its Workflow finished | Nothing to fix; its responses are still in the table and exportable |
 | "Event is refreshing. Please retry shortly." | The event Workflow is about to Continue-As-New | Submit again |
 | "Changes are paused for maintenance. Please retry in a few minutes." | `WRITES_PAUSED` is on for the storage cut-over ([docs/storage-cutover.md](docs/storage-cutover.md)) | Wait for the cut-over to finish; reading and exporting still work |
 | "submissions have closed, so the end date can no longer change" | The event ended, by date or with **End event** | Click **Duplicate event** and pick a new last day |

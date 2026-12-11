@@ -94,6 +94,27 @@ func StartEvent(ctx context.Context, c client.Client, taskQueue string, event Ev
 	return handle.Get(ctx, nil)
 }
 
+// UpdateEvent sends an Update to the event's workflow. When no run is running,
+// such as after a namespace reset or the storage cut-over, it starts one that
+// loads the event from the store, and that run handles the Update. A run that
+// failed or was terminated is replaced. A run that completed is not: the event
+// is archived, and the call fails with WorkflowExecutionAlreadyStarted.
+func UpdateEvent(ctx context.Context, c client.Client, taskQueue, id string, update client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error) {
+	start := c.NewWithStartWorkflowOperation(client.StartWorkflowOptions{
+		ID: EventID(id), TaskQueue: taskQueue,
+		WorkflowIDConflictPolicy: enums.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+		WorkflowIDReusePolicy:    enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
+	}, EventType, EventInput{ID: id, Hydrate: true})
+	return c.UpdateWithStartWorkflow(ctx, client.UpdateWithStartWorkflowOptions{StartWorkflowOperation: start, UpdateOptions: update})
+}
+
+// Archived reports whether err is UpdateEvent refusing to restart an event
+// whose workflow completed.
+func Archived(err error) bool {
+	var started *serviceerror.WorkflowExecutionAlreadyStarted
+	return errors.As(err, &started)
+}
+
 // CreatedBy reports whether the event stored at slug was created for requestID.
 // A slug whose workflow is running but not yet stored may be an earlier attempt
 // still saving, so it waits briefly for the store before answering no.

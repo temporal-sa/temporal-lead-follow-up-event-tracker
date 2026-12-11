@@ -22,7 +22,6 @@ import (
 
 	"github.com/temporal-sa/temporal-lead-follow-up-event-tracker/internal/qrcode"
 	"github.com/temporal-sa/temporal-lead-follow-up-event-tracker/internal/tracker"
-	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -807,7 +806,6 @@ func (e *inputError) Error() string { return e.message }
 func handleError(w http.ResponseWriter, err error) {
 	var invalid *inputError
 	var application *temporal.ApplicationError
-	var missing *serviceerror.NotFound
 	status, message := http.StatusServiceUnavailable, "Temporal is temporarily unavailable. Please retry."
 	switch {
 	case errors.As(err, &invalid):
@@ -822,10 +820,9 @@ func handleError(w http.ResponseWriter, err error) {
 		status, message = http.StatusNotFound, "This event was deleted."
 	case errors.Is(err, tracker.ErrNotStored):
 		status, message = http.StatusNotFound, "Event not found."
-	case errors.As(err, &missing):
-		// The event is stored but its workflow isn't running yet, such as just
-		// after a namespace reset; the reconciler starts it.
-		message = "Event is starting. Please retry shortly."
+	case tracker.Archived(err):
+		// The event's workflow completed, and changes don't restart it.
+		status, message = http.StatusGone, "This event has been archived, so it can no longer change."
 	case errors.As(err, &application):
 		switch application.Type() {
 		case "Invalid":
